@@ -173,10 +173,14 @@ def generate_embedding(text: str) -> List[float]:
     return generate_deterministic_embedding(text, dim=VECTOR_DIMENSION)
 
 
-def process_threat_article(title: str, raw_text: str) -> Dict[str, Any]:
+def process_threat_article(
+    title: str,
+    raw_text: str,
+    include_embedding: bool = True,
+) -> Dict[str, Any]:
     """
     Full pipeline: runs extraction (Gemini with heuristic fallback),
-    merges regex CVEs, and generates 768-dim embedding.
+    merges regex CVEs, and optionally generates 768-dim embedding.
     """
     analysis = extract_threat_with_gemini(title, raw_text)
     if not analysis:
@@ -184,7 +188,7 @@ def process_threat_article(title: str, raw_text: str) -> Dict[str, Any]:
 
     regex_cves = extract_cves_regex(title + " " + raw_text)
     combined_cves = sorted(list(set(analysis.cve_list + regex_cves)))
-    embedding = generate_embedding(analysis.summary)
+    embedding = generate_embedding(analysis.summary) if include_embedding else []
 
     return {
         "title": title,

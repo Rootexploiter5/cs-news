@@ -1,0 +1,40 @@
+name: Daily 10 AM Discord Threat Digest
+
+on:
+  schedule:
+    # 04:30 UTC == 10:00 AM IST (Asia/Kolkata) every day
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  send-daily-digest:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: worker/requirements.txt
+
+      - name: Install worker dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run worker unit tests
+        run: pytest -v tests/test_worker.py
+
+      - name: Send daily 10 AM IST Discord threat briefing
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_MODEL: gemini-flash-lite-latest
+          RETENTION_HOURS: "24"
+          TZ: Asia/Kolkata
+        run: python daily_digest_once.py

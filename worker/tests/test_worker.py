@@ -14,6 +14,7 @@ from ai_pipeline import (  # noqa: E402
     extract_cves_regex,
     generate_deterministic_embedding,
     heuristic_analysis,
+    process_threat_article,
 )
 from alerts import (  # noqa: E402
     dispatch_daily_discord_digest,
@@ -74,3 +75,15 @@ def test_severity_color_and_alert_threshold_gate(monkeypatch):
     # Missing webhook returns False cleanly
     assert dispatch_discord_threat_alert({"severity": 9, "title": "Zero-day"}) is False
     assert dispatch_daily_discord_digest({"total_count": 0, "critical_count": 0, "articles": []}, "Nov 26, 2026") is False
+
+
+def test_process_threat_article_skips_embedding_when_disabled(monkeypatch):
+    monkeypatch.setattr("ai_pipeline.genai_client", None)
+    res = process_threat_article(
+        "Ransomware hits edge firewall",
+        "Threat tracked as CVE-2026-4444.",
+        include_embedding=False,
+    )
+    assert res["embedding"] == []
+    assert res["severity"] == 9
+    assert "CVE-2026-4444" in res["cve_list"]

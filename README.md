@@ -147,3 +147,13 @@ docker compose logs -f web
 # Run worker unit tests
 docker exec sentinel_worker pytest -v tests/test_worker.py
 ```
+
+---
+
+## 7. Cloud Automation (Daily 10:00 AM IST via GitHub Actions)
+
+To receive the **10:00 AM IST** Discord briefing even when your PC is powered off, [.github/workflows/daily-discord-digest.yml](.github/workflows/daily-discord-digest.yml) runs `worker/daily_digest_once.py` every day at `04:30 UTC` (`10:00 AM IST`).
+
+In your GitHub repository **Settings → Secrets and variables → Actions**, add:
+- `DISCORD_WEBHOOK_URL` *(required)*
+- `GEMINI_API_KEY` *(optional — falls back to heuristic scoring if omitted)*

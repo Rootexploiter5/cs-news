@@ -16,6 +16,7 @@ from ai_pipeline import (  # noqa: E402
     heuristic_analysis,
 )
 from alerts import (  # noqa: E402
+    dispatch_daily_discord_digest,
     dispatch_discord_threat_alert,
     get_severity_color,
 )
@@ -72,3 +73,4 @@ def test_severity_color_and_alert_threshold_gate(monkeypatch):
     assert dispatch_discord_threat_alert({"severity": 5, "title": "Low issue"}) is False
     # Missing webhook returns False cleanly
     assert dispatch_discord_threat_alert({"severity": 9, "title": "Zero-day"}) is False
+    assert dispatch_daily_discord_digest({"total_count": 0, "critical_count": 0, "articles": []}, "Nov 26, 2026") is False

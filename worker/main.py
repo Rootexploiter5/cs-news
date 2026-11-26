@@ -9,11 +9,17 @@ import time
 import signal
 import logging
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from fetcher import fetch_all_feeds
 from ai_pipeline import process_threat_article
 from db_client import db_client
-from alerts import dispatch_discord_threat_alert, dispatch_telegram_threat_alert, dispatch_pipeline_crash_alert
+from alerts import (
+    dispatch_discord_threat_alert,
+    dispatch_telegram_threat_alert,
+    dispatch_pipeline_crash_alert,
+    dispatch_daily_discord_digest,
+)
 
 # Setup structured logging
 logging.basicConfig(
@@ -25,6 +31,10 @@ logger = logging.getLogger("sentinel.worker")
 
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "900"))  # Default: 15 minutes
 RETENTION_HOURS = int(os.getenv("RETENTION_HOURS", "24"))  # Rolling 24-hour day-by-day retention
+DAILY_DIGEST_ENABLED = os.getenv("DAILY_DIGEST_ENABLED", "true").strip().lower() == "true"
+DAILY_DIGEST_HOUR = int(os.getenv("DAILY_DIGEST_HOUR", "10"))
+DAILY_DIGEST_MINUTE = int(os.getenv("DAILY_DIGEST_MINUTE", "0"))
+TIMEZONE_NAME = os.getenv("TZ", "Asia/Kolkata")
 RUNNING = True
 
 
@@ -113,6 +123,37 @@ def run_ingestion_cycle():
     )
 
 
+def maybe_send_daily_digest():
+    """Sends the scheduled daily Discord digest once per day at DAILY_DIGEST_HOUR:DAILY_DIGEST_MINUTE."""
+    if not DAILY_DIGEST_ENABLED:
+        return
+
+    try:
+        tz = ZoneInfo(TIMEZONE_NAME)
+    except Exception:
+        tz = timezone.utc
+
+    now_local = datetime.now(tz)
+    scheduled_today = now_local.replace(
+        hour=DAILY_DIGEST_HOUR,
+        minute=DAILY_DIGEST_MINUTE,
+        second=0,
+        microsecond=0,
+    )
+
+    if now_local < scheduled_today:
+        return
+
+    today_date = now_local.date()
+    if db_client.has_sent_daily_digest(today_date):
+        return
+
+    digest_data = db_client.get_daily_digest_data(hours=RETENTION_HOURS, limit=8)
+    sent = dispatch_daily_discord_digest(digest_data, today_date.strftime("%b %d, %Y"))
+    if sent:
+        db_client.record_daily_digest(today_date, digest_data.get("total_count", 0))
+
+
 def main():
     logger.info("=" * 65)
     logger.info("SENTINEL AI: Threat Intelligence Autonomous Worker")
@@ -130,15 +171,18 @@ def main():
     while RUNNING:
         try:
             run_ingestion_cycle()
+            maybe_send_daily_digest()
         except Exception as e:
             logger.exception(f"Unhandled error during ingestion cycle: {e}")
             dispatch_pipeline_crash_alert(str(e))
 
-        # Sleep with 1-second check intervals to allow responsive SIGINT
+        # Sleep with 1-second check intervals and check daily digest schedule every 60s
         logger.info(f"Sleeping for {POLL_INTERVAL_SECONDS} seconds until next cycle...")
-        for _ in range(POLL_INTERVAL_SECONDS):
+        for sec in range(POLL_INTERVAL_SECONDS):
             if not RUNNING:
                 break
+            if sec > 0 and sec % 60 == 0:
+                maybe_send_daily_digest()
             time.sleep(1)
 
     logger.info("Sentinel AI worker has stopped.")

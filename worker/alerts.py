@@ -160,3 +160,57 @@ def dispatch_pipeline_crash_alert(error_details: str):
         requests.post(webhook_url, json=payload, timeout=5)
     except Exception:
         pass
+
+
+def dispatch_daily_discord_digest(digest_data: Dict[str, Any], date_label: str) -> bool:
+    """
+    Sends a scheduled daily cybersecurity briefing embed to Discord.
+    """
+    webhook_url = os.getenv("DISCORD_WEBHOOK_URL", DISCORD_WEBHOOK_URL).strip()
+    if not webhook_url:
+        logger.warning("[Daily Digest Skipped] DISCORD_WEBHOOK_URL is not set.")
+        return False
+
+    total_count = digest_data.get("total_count", 0)
+    critical_count = digest_data.get("critical_count", 0)
+    articles: List[Dict[str, Any]] = digest_data.get("articles", [])
+
+    if articles:
+        lines = []
+        for idx, art in enumerate(articles[:8], start=1):
+            sev = art.get("severity", 1)
+            badge = "🔴" if sev >= 8 else ("🟠" if sev >= 6 else "🔵")
+            title = art.get("title", "Untitled")[:90]
+            url = art.get("source_url", "")
+            source = art.get("source", "Feed")
+            lines.append(f"{idx}. {badge} **[SEV {sev}/10]** [{title}]({url}) *({source})*")
+        highlights = "\n".join(lines)[:3800]
+    else:
+        highlights = "No new threat intelligence articles were reported in the last 24 hours."
+
+    embed = {
+        "title": f"☀️ Sentinel AI Daily Threat Briefing — {date_label}",
+        "description": highlights,
+        "color": 0xFF0033 if critical_count > 0 else 0x00AAFF,
+        "fields": [
+            {"name": "24h Reports", "value": f"**{total_count}**", "inline": True},
+            {"name": "Critical (Sev >= 8)", "value": f"**{critical_count}**", "inline": True},
+        ],
+        "footer": {"text": "Sentinel AI Scheduled 10:00 AM Daily Digest"},
+    }
+
+    payload = {
+        "username": "Sentinel AI Daily Brief",
+        "embeds": [embed],
+    }
+
+    try:
+        res = requests.post(webhook_url, json=payload, timeout=10)
+        if res.status_code in [200, 204]:
+            logger.info(f"Successfully sent daily 10 AM Discord digest for {date_label} ({total_count} reports).")
+            return True
+        logger.warning(f"Daily Discord digest failed with HTTP {res.status_code}: {res.text}")
+        return False
+    except Exception as e:
+        logger.error(f"Failed to deliver daily Discord digest: {e}")
+        return False

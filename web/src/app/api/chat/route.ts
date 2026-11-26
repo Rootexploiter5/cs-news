@@ -8,8 +8,8 @@ import { reportServerError } from "@/lib/errorTracker";
 export const dynamic = "force-dynamic";
 
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
-const LLM_MODEL = (process.env.LLM_MODEL || "gemini-1.5-flash").replace(/^models\//, "");
-const EMBEDDING_MODEL = (process.env.EMBEDDING_MODEL || "text-embedding-004").replace(/^models\//, "");
+const LLM_MODEL = (process.env.LLM_MODEL || "gemini-flash-lite-latest").replace(/^models\//, "");
+const EMBEDDING_MODEL = (process.env.EMBEDDING_MODEL || "gemini-embedding-001").replace(/^models\//, "");
 const VECTOR_DIMENSION = parseInt(process.env.EMBEDDING_DIMENSIONS || "768", 10) || 768;
 
 /**

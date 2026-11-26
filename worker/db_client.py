@@ -200,6 +200,95 @@ class DatabaseClient:
             logger.error(f"Error marking alert sent for article {article_id}: {e}")
             return False
 
+    def _ensure_digest_table(self) -> None:
+        conn = self.get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS daily_digests (
+                    digest_date DATE PRIMARY KEY,
+                    article_count INTEGER NOT NULL DEFAULT 0,
+                    sent_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                );
+                """
+            )
+
+    def has_sent_daily_digest(self, digest_date) -> bool:
+        """Checks whether today's scheduled Discord digest has already been sent."""
+        try:
+            self._ensure_digest_table()
+            conn = self.get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT 1 FROM daily_digests WHERE digest_date = %s;", (digest_date,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            logger.error(f"Error checking daily digest status: {e}")
+            return False
+
+    def record_daily_digest(self, digest_date, article_count: int) -> None:
+        """Records that the scheduled digest for digest_date was dispatched."""
+        try:
+            self._ensure_digest_table()
+            conn = self.get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO daily_digests (digest_date, article_count)
+                    VALUES (%s, %s)
+                    ON CONFLICT (digest_date) DO NOTHING;
+                    """,
+                    (digest_date, article_count),
+                )
+        except Exception as e:
+            logger.error(f"Error recording daily digest: {e}")
+
+    def get_daily_digest_data(self, hours: int = 24, limit: int = 8) -> Dict[str, Any]:
+        """Fetches top threats and aggregate stats from the last N hours for the daily briefing."""
+        conn = self.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT COUNT(*)::int,
+                           COUNT(CASE WHEN severity >= 8 THEN 1 END)::int
+                    FROM threat_articles
+                    WHERE published_at >= NOW() - (%s || ' hours')::interval;
+                    """,
+                    (hours,),
+                )
+                counts = cursor.fetchone() or (0, 0)
+
+                cursor.execute(
+                    """
+                    SELECT title, source_url, severity, threat_actor, source, cve_list
+                    FROM threat_articles
+                    WHERE published_at >= NOW() - (%s || ' hours')::interval
+                    ORDER BY severity DESC, published_at DESC
+                    LIMIT %s;
+                    """,
+                    (hours, limit),
+                )
+                rows = cursor.fetchall()
+                articles = [
+                    {
+                        "title": r[0],
+                        "source_url": r[1],
+                        "severity": r[2],
+                        "threat_actor": r[3],
+                        "source": r[4],
+                        "cve_list": r[5] if isinstance(r[5], list) else [],
+                    }
+                    for r in rows
+                ]
+                return {
+                    "total_count": counts[0] or 0,
+                    "critical_count": counts[1] or 0,
+                    "articles": articles,
+                }
+        except Exception as e:
+            logger.error(f"Error querying daily digest data: {e}")
+            return {"total_count": 0, "critical_count": 0, "articles": []}
+
 
 # Singleton client instance
 db_client = DatabaseClient()

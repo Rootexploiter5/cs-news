@@ -23,8 +23,8 @@ logger = logging.getLogger("sentinel.ai_pipeline")
 
 # Initialize Gemini client if API key is present
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-LLM_MODEL = os.getenv("LLM_MODEL", "gemini-1.5-flash")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-004")
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-flash-lite-latest")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
 VECTOR_DIMENSION = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
 
 genai_client: Optional[Any] = None

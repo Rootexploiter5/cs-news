@@ -33,5 +33,12 @@ CREATE INDEX IF NOT EXISTS idx_threat_articles_alert_sent ON threat_articles (al
 CREATE INDEX IF NOT EXISTS idx_threat_articles_embedding ON threat_articles 
 USING hnsw (embedding vector_cosine_ops);
 
+-- Table: Daily Discord Digest Delivery Tracking
+CREATE TABLE IF NOT EXISTS daily_digests (
+    digest_date DATE PRIMARY KEY,
+    article_count INTEGER NOT NULL DEFAULT 0,
+    sent_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
 
 

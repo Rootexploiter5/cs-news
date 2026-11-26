@@ -8,7 +8,7 @@ import os
 import html
 import logging
 from typing import List, Dict, Any
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import feedparser
 
 logger = logging.getLogger("sentinel.fetcher")
@@ -47,26 +47,28 @@ def clean_html(raw_html: str) -> str:
 
 
 def parse_published_date(entry: Any) -> datetime:
-    """Extracts published timestamp from an RSS entry, defaulting to now."""
+    """Extracts timezone-aware UTC published timestamp from an RSS entry, defaulting to now."""
     if hasattr(entry, "published_parsed") and entry.published_parsed:
         try:
-            return datetime(*entry.published_parsed[:6])
+            return datetime(*entry.published_parsed[:6], tzinfo=timezone.utc)
         except Exception:
             pass
     if hasattr(entry, "updated_parsed") and entry.updated_parsed:
         try:
-            return datetime(*entry.updated_parsed[:6])
+            return datetime(*entry.updated_parsed[:6], tzinfo=timezone.utc)
         except Exception:
             pass
-    return datetime.utcnow()
+    return datetime.now(timezone.utc)
 
 
 def fetch_all_feeds() -> List[Dict[str, Any]]:
     """
     Iterates over all configured cybersecurity RSS feeds,
-    retrieves articles, and returns normalized article objects.
+    retrieves articles, and returns normalized article objects within RETENTION_HOURS.
     """
     articles: List[Dict[str, Any]] = []
+    retention_hours = int(os.getenv("RETENTION_HOURS", str(RETENTION_HOURS)))
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=retention_hours)
 
     for source in FEED_SOURCES:
         source_name = source["name"]
@@ -98,7 +100,6 @@ def fetch_all_feeds() -> List[Dict[str, Any]]:
                 published_at = parse_published_date(entry)
 
                 # Strictly filter: only accept current day's news (within RETENTION_HOURS)
-                cutoff = datetime.utcnow() - timedelta(hours=RETENTION_HOURS)
                 if published_at < cutoff:
                     continue
 

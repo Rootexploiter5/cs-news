@@ -2,17 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { ThreatArticle } from "@/types/threat";
 import crypto from "crypto";
+import { requireApiAccess, checkRateLimit } from "@/lib/security";
+import { reportServerError } from "@/lib/errorTracker";
 
 export const dynamic = "force-dynamic";
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
-const VECTOR_DIMENSION = 768;
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const LLM_MODEL = (process.env.LLM_MODEL || "gemini-1.5-flash").replace(/^models\//, "");
+const EMBEDDING_MODEL = (process.env.EMBEDDING_MODEL || "text-embedding-004").replace(/^models\//, "");
+const VECTOR_DIMENSION = parseInt(process.env.EMBEDDING_DIMENSIONS || "768", 10) || 768;
 
 /**
  * Generates a deterministic normalized pseudo-vector of 768 dimensions
  * to match the worker fallback when offline or without an active API key.
  */
-function generateDeterministicEmbedding(text: string, dim: number = 768): number[] {
+function generateDeterministicEmbedding(text: string, dim: number = VECTOR_DIMENSION): number[] {
   const hash = crypto.createHash("sha256").update(text).digest();
   const vector: number[] = [];
 
@@ -22,23 +26,22 @@ function generateDeterministicEmbedding(text: string, dim: number = 768): number
     vector.push(parseFloat(val.toFixed(6)));
   }
 
-  // Normalize (L2 norm)
   const norm = Math.sqrt(vector.reduce((acc, val) => acc + val * val, 0)) || 1.0;
   return vector.map((v) => parseFloat((v / norm).toFixed(6)));
 }
 
 /**
- * Generates a 768-dim embedding using Google Gemini's text-embedding-004.
+ * Generates a query embedding using configured Google Gemini embedding model.
  */
 async function getQueryEmbedding(text: string): Promise<number[]> {
   if (GEMINI_API_KEY) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${GEMINI_API_KEY}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${EMBEDDING_MODEL}:embedContent?key=${GEMINI_API_KEY}`;
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: "models/text-embedding-004",
+          model: `models/${EMBEDDING_MODEL}`,
           content: { parts: [{ text }] },
           outputDimensionality: VECTOR_DIMENSION,
         }),
@@ -60,7 +63,7 @@ async function getQueryEmbedding(text: string): Promise<number[]> {
 }
 
 /**
- * Calls Gemini to synthesize an answer based on RAG context.
+ * Calls configured Gemini LLM to synthesize an answer based on RAG context.
  */
 async function synthesizeRagAnswer(
   userQuery: string,
@@ -94,7 +97,7 @@ Guidelines:
 
   if (GEMINI_API_KEY) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_API_KEY}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${LLM_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -114,7 +117,6 @@ Guidelines:
     }
   }
 
-  // Autonomous synthesis engine if offline or no API key
   if (contextArticles.length === 0) {
     return `Sentinel AI did not find any matching threat reports in the current database for "${userQuery}". Try broadening your search or checking back after the next feed ingestion cycle.`;
   }
@@ -148,9 +150,24 @@ Verify endpoint telemetry for associated indicators of compromise and ensure eme
 }
 
 export async function POST(request: NextRequest) {
+  const authDenied = requireApiAccess(request);
+  if (authDenied) return authDenied;
+
+  const rateDenied = checkRateLimit(request, "chat", 20, 60_000);
+  if (rateDenied) return rateDenied;
+
   try {
-    const body = await request.json();
-    const message = body.message?.trim();
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON payload." },
+        { status: 400 }
+      );
+    }
+
+    const message = typeof body?.message === "string" ? body.message.trim() : "";
 
     if (!message) {
       return NextResponse.json(
@@ -159,11 +176,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 1. Generate Query Vector Embedding
+    if (message.length > 4000) {
+      return NextResponse.json(
+        { error: "Query message exceeds maximum length (4000 characters)." },
+        { status: 400 }
+      );
+    }
+
     const queryVector = await getQueryEmbedding(message);
     const vectorStr = `[${queryVector.join(",")}]`;
 
-    // 2. Perform Cosine Similarity Search in PostgreSQL with pgvector
     let relevantArticles: ThreatArticle[] = [];
 
     try {
@@ -173,6 +195,7 @@ export async function POST(request: NextRequest) {
           source_url, 
           title, 
           summary, 
+          content,
           threat_actor, 
           severity, 
           cve_list, 
@@ -187,10 +210,9 @@ export async function POST(request: NextRequest) {
       const result = await query<ThreatArticle>(similaritySql, [vectorStr]);
       relevantArticles = result.rows;
     } catch (dbErr: any) {
-      console.warn("pgvector query failed or uninitialized, falling back to text match:", dbErr.message);
-      // Fallback text query
+      console.warn("pgvector query failed or uninitialized, falling back to severity order:", dbErr?.message);
       const textSql = `
-        SELECT id, source_url, title, summary, threat_actor, severity, cve_list, source, published_at
+        SELECT id, source_url, title, summary, content, threat_actor, severity, cve_list, source, published_at
         FROM threat_articles
         ORDER BY severity DESC, published_at DESC
         LIMIT 5;
@@ -199,7 +221,6 @@ export async function POST(request: NextRequest) {
       relevantArticles = fallbackRes.rows;
     }
 
-    // 3. Synthesize RAG Response
     const reply = await synthesizeRagAnswer(message, relevantArticles);
 
     return NextResponse.json({
@@ -207,12 +228,11 @@ export async function POST(request: NextRequest) {
       reply,
       sources: relevantArticles,
     });
-  } catch (error: any) {
-    console.error("Error in RAG chat endpoint:", error);
+  } catch (error: unknown) {
+    await reportServerError("POST /api/chat", error);
     return NextResponse.json(
       { error: "Internal threat intelligence engine error." },
       { status: 500 }
     );
   }
 }
-

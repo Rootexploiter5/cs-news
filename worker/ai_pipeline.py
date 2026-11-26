@@ -10,23 +10,32 @@ import hashlib
 import logging
 import math
 from typing import Dict, Any, List, Optional
-import google.generativeai as genai
 from pydantic import BaseModel, Field
+
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:
+    genai = None  # type: ignore[assignment]
+    types = None  # type: ignore[assignment]
 
 logger = logging.getLogger("sentinel.ai_pipeline")
 
-# Initialize Gemini if API key is present
+# Initialize Gemini client if API key is present
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-1.5-flash")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "models/text-embedding-004")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-004")
 VECTOR_DIMENSION = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
 
-if GEMINI_API_KEY:
+genai_client: Optional[Any] = None
+if GEMINI_API_KEY and genai is not None:
     try:
-        genai.configure(api_key=GEMINI_API_KEY)
+        genai_client = genai.Client(api_key=GEMINI_API_KEY)
         logger.info(f"Gemini AI client successfully configured (Model: {LLM_MODEL})")
     except Exception as e:
         logger.warning(f"Failed to configure Gemini client: {e}")
+elif GEMINI_API_KEY and genai is None:
+    logger.warning("GEMINI_API_KEY is set, but google-genai package is not installed. Using heuristic fallback.")
 else:
     logger.info("GEMINI_API_KEY not configured. Running in autonomous heuristic fallback mode.")
 
@@ -41,7 +50,6 @@ class ThreatAnalysisResult(BaseModel):
 def extract_cves_regex(text: str) -> List[str]:
     """Scans text for standard CVE identifier formats."""
     matches = re.findall(r"\bCVE-\d{4}-\d{4,7}\b", text, flags=re.IGNORECASE)
-    # Deduplicate while preserving uppercase standard format
     return sorted(list(set(m.upper() for m in matches)))
 
 
@@ -51,11 +59,9 @@ def generate_deterministic_embedding(text: str, dim: int = 768) -> List[float]:
     when offline or running without external API keys. Ensures pgvector compatibility.
     """
     vector: List[float] = []
-    # Seed generator with MD5 hash of text
     seed_hash = hashlib.sha256(text.encode("utf-8")).digest()
     for i in range(dim):
         byte_val = seed_hash[i % len(seed_hash)]
-        # Add trigonometric variation for distributed representation
         val = math.sin((i + 1) * (byte_val + 1)) * math.cos(i * 0.1)
         vector.append(round(val, 6))
 
@@ -65,8 +71,8 @@ def generate_deterministic_embedding(text: str, dim: int = 768) -> List[float]:
 
 
 def extract_threat_with_gemini(title: str, text: str) -> Optional[ThreatAnalysisResult]:
-    """Uses Gemini LLM with strict system prompting to extract threat metadata."""
-    if not GEMINI_API_KEY:
+    """Uses Google GenAI SDK with strict JSON output schema to extract threat metadata."""
+    if not genai_client:
         return None
 
     system_prompt = (
@@ -88,11 +94,14 @@ def extract_threat_with_gemini(title: str, text: str) -> Optional[ThreatAnalysis
     prompt = f"Article Title: {title}\n\nArticle Content:\n{text[:4000]}"
 
     try:
-        model = genai.GenerativeModel(
-            model_name=LLM_MODEL,
-            generation_config={"response_mime_type": "application/json"}
+        response = genai_client.models.generate_content(
+            model=LLM_MODEL,
+            contents=f"{system_prompt}\n\n{prompt}",
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.1,
+            ),
         )
-        response = model.generate_content([system_prompt, prompt])
         parsed = json.loads(response.text)
         return ThreatAnalysisResult(**parsed)
     except Exception as e:
@@ -106,7 +115,7 @@ def heuristic_analysis(title: str, text: str) -> ThreatAnalysisResult:
     when the LLM API is unavailable.
     """
     combined = (title + " " + text).lower()
-    
+
     # 1. Base Severity Calculation
     score = 4
     if any(k in combined for k in ["zero-day", "0-day", "actively exploited", "critical rce", "emergency patch"]):
@@ -123,7 +132,7 @@ def heuristic_analysis(title: str, text: str) -> ThreatAnalysisResult:
     # 2. Actor Extraction
     threat_actor = "Unknown"
     known_actors = [
-        "LockBit", "BlackCat", "ALPHV", "Volt Typhoon", "Lazarus", "APT28", "APT29", 
+        "LockBit", "BlackCat", "ALPHV", "Volt Typhoon", "Lazarus", "APT28", "APT29",
         "Cozy Bear", "Fancy Bear", "UNC5221", "Scattered Spider", "DarkGate", "Qakbot",
         "Akira", "BianLian", "Rhysida", "Clop"
     ]
@@ -147,17 +156,17 @@ def heuristic_analysis(title: str, text: str) -> ThreatAnalysisResult:
 
 
 def generate_embedding(text: str) -> List[float]:
-    """Generates 768-dimensional embedding using Gemini or deterministic fallback."""
-    if GEMINI_API_KEY:
+    """Generates 768-dimensional embedding using Google GenAI or deterministic fallback."""
+    if genai_client:
         try:
-            result = genai.embed_content(
-                model=EMBEDDING_MODEL,
-                content=text,
-                task_type="retrieval_document"
+            embed_model = EMBEDDING_MODEL.removeprefix("models/")
+            result = genai_client.models.embed_content(
+                model=embed_model,
+                contents=text,
+                config=types.EmbedContentConfig(output_dimensionality=VECTOR_DIMENSION),
             )
-            embedding = result.get("embedding", [])
-            if len(embedding) == VECTOR_DIMENSION:
-                return embedding
+            if result.embeddings and len(result.embeddings[0].values) == VECTOR_DIMENSION:
+                return list(result.embeddings[0].values)
         except Exception as e:
             logger.warning(f"Gemini embedding API call failed: {e}. Using deterministic embedding.")
 
@@ -173,11 +182,8 @@ def process_threat_article(title: str, raw_text: str) -> Dict[str, Any]:
     if not analysis:
         analysis = heuristic_analysis(title, raw_text)
 
-    # Augment CVEs with strict regex scan over full article text
     regex_cves = extract_cves_regex(title + " " + raw_text)
     combined_cves = sorted(list(set(analysis.cve_list + regex_cves)))
-
-    # Generate 768-dim vector embedding of the threat summary
     embedding = generate_embedding(analysis.summary)
 
     return {
@@ -188,4 +194,3 @@ def process_threat_article(title: str, raw_text: str) -> Dict[str, Any]:
         "cve_list": combined_cves,
         "embedding": embedding
     }
-

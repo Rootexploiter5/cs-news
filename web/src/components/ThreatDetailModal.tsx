@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { X, ShieldAlert, UserCheck, Bug, Calendar, ExternalLink, MessageSquareText, Copy, Check } from "lucide-react";
 import { ThreatArticle } from "@/types/threat";
+import { getSeverityDetailStyle } from "@/lib/severity";
 
 interface ThreatDetailModalProps {
   article: ThreatArticle | null;
@@ -33,40 +34,7 @@ export default function ThreatDetailModal({
 
   if (!article) return null;
 
-  const getSeverityInfo = (sev: number) => {
-    if (sev >= 9) {
-      return {
-        label: `CRITICAL ZERO-DAY (${sev}/10)`,
-        color: "text-red-400 bg-red-950/60 border-red-500/40",
-        meterBg: "bg-red-500",
-        desc: "Active exploitation in the wild, widespread ransomware, or unauthenticated RCE.",
-      };
-    }
-    if (sev >= 7) {
-      return {
-        label: `HIGH THREAT LEVEL (${sev}/10)`,
-        color: "text-orange-400 bg-orange-950/60 border-orange-500/40",
-        meterBg: "bg-orange-500",
-        desc: "High severity vulnerability, active privilege escalation, or confirmed malware campaign.",
-      };
-    }
-    if (sev >= 4) {
-      return {
-        label: `MEDIUM THREAT LEVEL (${sev}/10)`,
-        color: "text-amber-400 bg-amber-950/60 border-amber-500/40",
-        meterBg: "bg-amber-500",
-        desc: "Moderate vulnerability, proof-of-concept exploit, or credential phishing attack.",
-      };
-    }
-    return {
-      label: `INFORMATIONAL (${sev}/10)`,
-      color: "text-blue-400 bg-blue-950/60 border-blue-500/40",
-      meterBg: "bg-blue-500",
-      desc: "Security patches, defensive advisory, or informational disclosure.",
-    };
-  };
-
-  const sevInfo = getSeverityInfo(article.severity);
+  const sevInfo = getSeverityDetailStyle(article.severity);
 
   const formattedDate = new Date(article.published_at).toLocaleDateString("en-US", {
     weekday: "long",

@@ -1,18 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { ThreatArticle, ThreatStats } from "@/types/threat";
+import { requireApiAccess, checkRateLimit } from "@/lib/security";
+import { reportServerError } from "@/lib/errorTracker";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const authDenied = requireApiAccess(request);
+  if (authDenied) return authDenied;
+
+  const rateDenied = checkRateLimit(request, "feed", 60, 60_000);
+  if (rateDenied) return rateDenied;
+
   const searchParams = request.nextUrl.searchParams;
-  const search = searchParams.get("search") || "";
-  const severityMin = parseInt(searchParams.get("severity_min") || "0", 10);
-  const source = searchParams.get("source") || "";
+  const search = (searchParams.get("search") || "").slice(0, 200);
+  const parsedSeverity = parseInt(searchParams.get("severity_min") || "0", 10);
+  const severityMin = Number.isNaN(parsedSeverity) ? 0 : Math.min(Math.max(parsedSeverity, 0), 10);
+  const source = (searchParams.get("source") || "").slice(0, 100);
 
   try {
-    let whereClauses: string[] = ["1=1"];
-    let params: any[] = [];
+    const whereClauses: string[] = ["1=1"];
+    const params: any[] = [];
     let paramIndex = 1;
 
     if (search) {
@@ -37,7 +46,6 @@ export async function GET(request: NextRequest) {
 
     const whereSql = whereClauses.join(" AND ");
 
-    // Fetch filtered threat articles
     const articlesSql = `
       SELECT id, source_url, title, summary, content, threat_actor, severity, cve_list, source, published_at, created_at
       FROM threat_articles
@@ -47,7 +55,6 @@ export async function GET(request: NextRequest) {
     `;
     const articlesRes = await query<ThreatArticle>(articlesSql, params);
 
-    // Fetch aggregate statistics
     const statsSql = `
       SELECT 
         COUNT(*)::int as total,
@@ -58,7 +65,6 @@ export async function GET(request: NextRequest) {
     const statsRes = await query(statsSql);
     const row = statsRes.rows[0] || {};
 
-    // Calculate distinct CVEs count
     const cveSql = `
       SELECT DISTINCT jsonb_array_elements_text(cve_list) as cve
       FROM threat_articles
@@ -78,13 +84,13 @@ export async function GET(request: NextRequest) {
       articles: articlesRes.rows,
       stats,
     });
-  } catch (error: any) {
-    console.error("Failed to query threat feed from database:", error.message);
+  } catch (error: unknown) {
+    await reportServerError("GET /api/feed", error);
 
     return NextResponse.json(
       {
         success: false,
-        error: error.message || "Failed to query live threat feed from database.",
+        error: "Failed to query live threat feed from database.",
         articles: [],
         stats: {
           totalThreats: 0,
@@ -97,4 +103,3 @@ export async function GET(request: NextRequest) {
     );
   }
 }
-

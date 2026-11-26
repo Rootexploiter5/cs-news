@@ -8,10 +8,18 @@ import ThreatFeedView from "@/components/ThreatFeedView";
 import ThreatDetailModal from "@/components/ThreatDetailModal";
 import { ThreatArticle, ThreatStats, ChatMessage } from "@/types/threat";
 import { ChatSession } from "@/types/chat";
+import { Lock } from "lucide-react";
 
 export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [activeView, setActiveView] = useState<"chat" | "feed">("chat");
+
+  // Access Control Gate State (active only if SENTINEL_ACCESS_KEY is configured on server)
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(true);
+  const [accessKeyInput, setAccessKeyInput] = useState("");
+  const [authError, setAuthError] = useState("");
 
   // Threat Feed State
   const [articles, setArticles] = useState<ThreatArticle[]>([]);
@@ -67,8 +75,46 @@ export default function App() {
     }
   }, [sessions]);
 
+  // Check authentication requirements on mount
+  useEffect(() => {
+    fetch("/api/auth")
+      .then((res) => res.json())
+      .then((data) => {
+        setAuthRequired(Boolean(data.authRequired));
+        setIsAuthenticated(Boolean(data.authenticated));
+      })
+      .catch(() => {
+        setIsAuthenticated(true);
+      })
+      .finally(() => {
+        setAuthChecking(false);
+      });
+  }, []);
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    try {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessKey: accessKeyInput }),
+      });
+      const data = await res.json();
+      if (res.ok && data.authenticated) {
+        setIsAuthenticated(true);
+        setAccessKeyInput("");
+      } else {
+        setAuthError(data.error || "Invalid access key.");
+      }
+    } catch {
+      setAuthError("Failed to verify access key.");
+    }
+  };
+
   // Fetch Threat Feed Data
   const fetchThreatData = useCallback(async () => {
+    if (authChecking || (authRequired && !isAuthenticated)) return;
     setIsLoadingFeed(true);
     try {
       const params = new URLSearchParams();
@@ -77,6 +123,11 @@ export default function App() {
       if (sourceFilter && sourceFilter !== "all") params.set("source", sourceFilter);
 
       const res = await fetch(`/api/feed?${params.toString()}`);
+      if (res.status === 401) {
+        setIsAuthenticated(false);
+        setAuthRequired(true);
+        return;
+      }
       const data = await res.json();
 
       if (data.success) {
@@ -90,7 +141,7 @@ export default function App() {
     } finally {
       setIsLoadingFeed(false);
     }
-  }, [searchQuery, severityFilter, sourceFilter]);
+  }, [searchQuery, severityFilter, sourceFilter, authChecking, authRequired, isAuthenticated]);
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -349,6 +400,47 @@ export default function App() {
         onClose={() => setSelectedArticle(null)}
         onAskChat={handleAskChatFromCard}
       />
+
+      {/* Access Key Gate Modal (Shown only when SENTINEL_ACCESS_KEY is configured) */}
+      {authRequired && !isAuthenticated && !authChecking && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 backdrop-blur-md p-4">
+          <form
+            onSubmit={handleUnlock}
+            className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-950/60 border border-cyan-500/30 text-cyan-400">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-white">Sentinel AI Access Required</h2>
+                <p className="text-xs text-slate-400">Enter your workspace access key to continue.</p>
+              </div>
+            </div>
+
+            <input
+              type="password"
+              value={accessKeyInput}
+              onChange={(e) => setAccessKeyInput(e.target.value)}
+              placeholder="Enter SENTINEL_ACCESS_KEY..."
+              autoFocus
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+            />
+
+            {authError && (
+              <p className="text-xs font-medium text-red-400">{authError}</p>
+            )}
+
+            <button
+              type="submit"
+              disabled={!accessKeyInput.trim()}
+              className="w-full rounded-lg bg-cyan-600 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50 transition"
+            >
+              Unlock Platform
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

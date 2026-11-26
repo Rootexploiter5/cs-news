@@ -8,7 +8,7 @@ import sys
 import time
 import signal
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fetcher import fetch_all_feeds
 from ai_pipeline import process_threat_article
@@ -86,7 +86,7 @@ def run_ingestion_cycle():
             "cve_list": analysis["cve_list"],
             "embedding": analysis["embedding"],
             "source": article["source"],
-            "published_at": article.get("published_at", datetime.utcnow())
+            "published_at": article.get("published_at", datetime.now(timezone.utc))
         }
 
         # 3. PostgreSQL Persistence

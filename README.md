@@ -1,12 +1,12 @@
 # Sentinel AI — Autonomous Threat Intelligence Platform
 
-> **Decoupled cybersecurity intelligence pipeline**: Automated RSS ingestion, LLM-based structured extraction, 768-dimensional vector embeddings stored in PostgreSQL with `pgvector`, paired with a Next.js analytical command center and RAG chat assistant.
+> **Decoupled cybersecurity intelligence pipeline**: Automated 24-hour rolling RSS ingestion, LLM-based structured extraction (`google-genai`), 768-dimensional vector embeddings stored in PostgreSQL with `pgvector`, real-time Discord/Telegram alerting, and a ChatGPT-style Next.js analytical command center.
 
 ---
 
 ## 1. Executive Summary
 
-Sentinel AI operates as an autonomous cybersecurity intelligence platform designed to ingest raw threat feeds, transform unstructured narratives into structured tactical indicators (CVEs, threat actors, CVSS-style severity scores 1–10), calculate semantic vector embeddings, and empower security analysts with an AI-driven Retrieval-Augmented Generation (RAG) assistant.
+Sentinel AI continuously ingests global cybersecurity feeds on a 15-minute loop, maintains a **rolling 24-hour day-by-day window** (auto-purging stale reports), extracts tactical metadata (CVEs, threat actors, severity scores 1–10), indexes 768-dimensional vector embeddings in PostgreSQL (`pgvector`), dispatches critical-severity webhook alerts, and exposes an AI-driven Retrieval-Augmented Generation (RAG) analyst UI.
 
 ---
 
@@ -14,40 +14,43 @@ Sentinel AI operates as an autonomous cybersecurity intelligence platform design
 
 ```text
 cs-news/
-├── docker-compose.yml       # Orchestrates the DB (pgvector), Worker, and Web App
-├── .env.example             # Template for API keys, Webhooks, DB Credentials
-├── .env                     # Local environment file (ignored by Git)
-├── .gitignore               # Strict exclusion rules for secrets, builds, and venvs
-├── README.md                # System Architecture, API reference, & Setup Guide
+├── docker-compose.yml       # Orchestrates PostgreSQL (pgvector), Worker, and Web App
+├── .env.example             # Environment variable template (API keys, Webhooks, Auth)
+├── .env                     # Local environment config (ignored by Git)
+├── .gitignore               # Exclusions for secrets, builds, caches, and volumes
+├── README.md                # Architecture, API Reference, & Operations Guide
 ├── db/
-│   └── init.sql             # SQL script initializing tables, indexes, and pgvector
-├── worker/                  # Python-based Intelligence Ingestion Daemon
+│   └── init.sql             # PostgreSQL schema, pgvector HNSW index, alert_sent tracking
+├── worker/                  # Python Intelligence Ingestion & Alert Daemon
 │   ├── Dockerfile
 │   ├── requirements.txt
-│   ├── main.py              # Application entry point and 15-minute scheduler loop
-│   ├── fetcher.py           # RSS parsing (BleepingComputer, The Hacker News, CISA)
-│   ├── ai_pipeline.py       # LLM calls for JSON extraction and 768-dim embeddings
-│   ├── db_client.py         # PostgreSQL connection pool & insertion logic
-│   └── alerts.py            # Discord/Telegram webhook payload formatting
-└── web/                     # Next.js Presentation & RAG Interface
+│   ├── main.py              # 15-min polling loop, 24h purge, and alert dispatch queue
+│   ├── fetcher.py           # Timezone-safe RSS parsing (BleepingComputer, THN, CISA)
+│   ├── ai_pipeline.py       # Google GenAI extraction & embeddings (+ heuristic fallback)
+│   ├── db_client.py         # PostgreSQL client, deduplication, purge & alert tracking
+│   ├── alerts.py            # Discord & Telegram alert dispatchers
+│   └── tests/
+│       └── test_worker.py   # Pytest unit tests for extraction, parsing & gating
+└── web/                     # Next.js 14 Presentation & RAG Interface
     ├── Dockerfile
     ├── package.json
-    ├── tsconfig.json
-    ├── tailwind.config.ts
-    ├── postcss.config.mjs
-    ├── next.config.mjs
-    ├── src/
-    │   ├── app/
-    │   │   ├── layout.tsx
-    │   │   ├── globals.css
-    │   │   ├── page.tsx     # Main Threat Feed Dashboard
-    │   │   └── api/
-    │   │       ├── chat/    # RAG API Route for Next.js AI chat (pgvector similarity)
-    │   │       └── feed/    # REST API for paginated threats & aggregate metrics
-    │   ├── components/      # UI components (ThreatCard, ChatBox, FilterBar, Navbar)
-    │   ├── types/           # TypeScript interfaces for Threat Articles & Chat
-    │   └── lib/
-    │       └── db.ts        # Database connection pool (pg.Pool)
+    └── src/
+        ├── app/
+        │   ├── page.tsx     # ChatGPT-style workspace + Threat Feed + Access Gate
+        │   ├── error.tsx    # App Router error boundary -> /api/errors
+        │   ├── global-error.tsx
+        │   └── api/
+        │       ├── auth/    # Optional SENTINEL_ACCESS_KEY session cookie endpoint
+        │       ├── chat/    # pgvector cosine similarity RAG endpoint (rate-limited)
+        │       ├── errors/  # Client error reporting sink
+        │       └── feed/    # Filtered 24h feed + aggregate threat stats
+        ├── components/      # ChatGPTView, Sidebar, Navbar, ThreatFeedView, ThreatCard, ThreatDetailModal
+        ├── lib/
+        │   ├── db.ts        # PostgreSQL connection pool
+        │   ├── errorTracker.ts # Structured error logging + Discord crash monitor
+        │   ├── security.ts  # Rate limiting & constant-time access key verification
+        │   └── severity.ts  # Shared severity badges & CVSS display tiers
+        └── types/           # TypeScript interfaces for ThreatArticles & ChatSessions
 ```
 
 ---
@@ -57,126 +60,90 @@ cs-news/
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Feed as RSS Feeds (BleepingComputer, THN)
+    participant Feed as RSS Feeds (BleepingComputer, THN, CISA)
     participant Worker as Python Worker (worker/)
     participant DB as PostgreSQL + pgvector
     participant LLM as Google Gemini / Embeddings
-    participant Discord as Discord Webhook
+    participant Webhook as Discord / Telegram
     participant Analyst as Security Analyst (web/)
 
     loop Every 15 Minutes
-        Worker->>Feed: Poll latest threat headlines & articles
-        Worker->>DB: Check source_url for deduplication
+        Worker->>DB: Purge articles older than RETENTION_HOURS (24h)
+        Worker->>Feed: Fetch articles published within last 24h
+        Worker->>DB: Check source_url deduplication
         alt URL is novel
-            Worker->>LLM: Send raw text for structured JSON extraction
-            LLM-->>Worker: Return JSON (Severity, Threat Actor, CVEs, Summary)
-            Worker->>LLM: Generate 768-dim vector embedding of summary
-            LLM-->>Worker: Return 768-dim float vector
-            Worker->>DB: INSERT into threat_articles with pgvector
-            opt Severity >= 8 (e.g. Critical Zero-Day)
-                Worker->>Discord: Dispatch Rich Alert Embed via HTTP POST
-            end
+            Worker->>LLM: Extract JSON (Severity, Threat Actor, CVEs, Summary)
+            Worker->>LLM: Generate 768-dim vector embedding
+            Worker->>DB: INSERT threat_article (alert_sent = FALSE)
+        end
+        Worker->>DB: Fetch pending alerts (severity >= 8 AND alert_sent = FALSE)
+        opt Pending Critical Alerts Exist
+            Worker->>Webhook: Dispatch rich alert embed / HTML message
+            Worker->>DB: UPDATE alert_sent = TRUE
         end
     end
 
-    Analyst->>Analyst: Open Dashboard (http://localhost:3000)
-    Analyst->>DB: Filter by Severity / Threat Actor / Search
-    Analyst->>Analyst: Ask RAG Query: "What vulnerabilities affected VPNs this week?"
-    Analyst->>LLM: Generate query vector (768-dim)
-    Analyst->>DB: Cosine Similarity Search (ORDER BY embedding <=> query_vec LIMIT 5)
-    DB-->>Analyst: Return top 5 semantically relevant threat reports
-    Analyst->>LLM: Pass reports + user question to Gemini
-    LLM-->>Analyst: Return synthesized answer with citations
+    Analyst->>Analyst: Open UI (http://localhost:3000)
+    Analyst->>DB: Filter today's feed or view full dossier in-UI
+    Analyst->>LLM: Ask RAG Analyst -> Embed query -> Cosine similarity search (LIMIT 5)
 ```
 
 ---
 
 ## 4. Database Layer (`db/`)
 
-The database relies on **PostgreSQL 16** with the **`pgvector`** extension.
+PostgreSQL 16 + `pgvector`:
 
-| Column | Data Type | Purpose |
+| Column | Type | Purpose |
 | :--- | :--- | :--- |
-| `id` | `UUID` | Unique identifier (Primary Key). |
-| `source_url` | `TEXT` | Original article URL (UNIQUE constraint for deduplication). |
-| `title` | `TEXT` | Raw headline fetched from the RSS feed. |
-| `summary` | `TEXT` | Executive summary synthesized by the LLM pipeline. |
-| `threat_actor` | `TEXT` | Extracted threat actor/APT name (e.g., LockBit 3.0, Volt Typhoon). |
-| `severity` | `INTEGER` | AI-assigned threat score (1–10) determining alert routing. |
-| `cve_list` | `JSONB` | Array of extracted CVE identifiers (e.g., `["CVE-2024-21887"]`). |
-| `embedding` | `VECTOR(768)` | High-dimensional vector mapping semantic meaning. |
-| `source` | `TEXT` | Name of the intelligence source (e.g., BleepingComputer). |
-| `published_at` | `TIMESTAMPTZ` | Timestamp when the advisory was published. |
-
-Vector queries utilize HNSW cosine similarity:
-```sql
-SELECT id, title, summary, threat_actor, severity, cve_list,
-       1 - (embedding <=> $1::vector) AS similarity
-FROM threat_articles
-WHERE embedding IS NOT NULL
-ORDER BY embedding <=> $1::vector ASC
-LIMIT 5;
-```
+| `id` | `UUID` | Primary key. |
+| `source_url` | `TEXT` | Original article URL (`UNIQUE` constraint for deduplication). |
+| `title` | `TEXT` | Article headline. |
+| `summary` | `TEXT` | AI/heuristic executive summary. |
+| `content` | `TEXT` | Full cleaned article body for in-UI reading. |
+| `threat_actor` | `TEXT` | Extracted actor/APT name (`Unknown` if unattributed). |
+| `severity` | `INTEGER` | Severity rating (`1–10`). |
+| `cve_list` | `JSONB` | Array of extracted CVE identifiers. |
+| `embedding` | `VECTOR(768)` | 768-dim HNSW-indexed vector (`vector_cosine_ops`). |
+| `source` | `TEXT` | Intelligence feed name. |
+| `alert_sent` | `BOOLEAN` | Ensures reliable, once-only webhook delivery for severity $\ge 8$. |
+| `published_at` | `TIMESTAMPTZ` | UTC publication timestamp (used for 24h retention purging). |
 
 ---
 
-## 5. Quickstart & Local Deployment
+## 5. Quickstart & Configuration
 
 ### Prerequisites
-* Docker and Docker Compose installed
-* (Optional) [Google Gemini API Key](https://aistudio.google.com/) for live LLM extraction & vector embeddings. *Note: Sentinel AI includes an autonomous fallback engine that operates seamlessly without an API key.*
+- Docker and Docker Compose
+- *(Optional)* Google Gemini API key (`GEMINI_API_KEY`) — without a key, Sentinel AI runs cleanly in deterministic heuristic + local synthesis fallback mode.
 
-### Step 1: Clone and Configure Environment
+### Setup
 ```bash
-git clone https://github.com/Rootexploiter5/cs-news.git
-cd cs-news
-
-# Copy the example environment template
 cp .env.example .env
-```
-
-Edit `.env` to supply your credentials:
-```ini
-GEMINI_API_KEY=your_gemini_api_key_here
-DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/your/token
-```
-
-### Step 2: Spin Up the Stack with Docker Compose
-```bash
+# Edit .env and set POSTGRES_PASSWORD, optional GEMINI_API_KEY, DISCORD_WEBHOOK_URL,
+# TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID, and optional SENTINEL_ACCESS_KEY
 docker compose up --build -d
 ```
 
-### Step 3: Verify Container Health
-```bash
-docker compose ps
-```
-You will see three containers running:
-* `sentinel_db`: Healthy on `127.0.0.1:5432`
-* `sentinel_worker`: Actively polling feeds and processing vectors
-* `sentinel_web`: Next.js web application on port `3000`
+### Exposed Services
+- **Web UI & API:** `http://localhost:3000`
+- **PostgreSQL (`sentinel_db`):** `127.0.0.1:5433` (mapped from container port `5432` to avoid host Postgres conflicts)
 
-### Step 4: Access the Command Center
-Open your browser to:
-**[http://localhost:3000](http://localhost:3000)**
+### Optional Security & Error Tracking
+- **Access Control:** Set `SENTINEL_ACCESS_KEY` in `.env` to protect `/api/feed`, `/api/chat`, and the web UI behind an `HttpOnly` session cookie / `Bearer` token. Leave empty for open local access.
+- **Rate Limiting:** `POST /api/chat` (20 req/min/IP) and `GET /api/feed` (60 req/min/IP) enforce sliding-window IP throttling.
+- **Error Tracking:** Server and React boundary errors are logged as structured JSON and forwarded (with 5-minute deduplication) to `DISCORD_WEBHOOK_URL` if configured.
 
 ---
 
-## 6. Live Ingestion Logs & Troubleshooting
+## 6. Verification Commands
 
-To monitor real-time RSS feed polling, extraction, and vector insertions:
 ```bash
-# View worker logs
+# Container health & logs
+docker compose ps
 docker compose logs -f worker
-
-# View web RAG queries
 docker compose logs -f web
 
-# View database operations
-docker compose logs -f db
+# Run worker unit tests
+docker exec sentinel_worker pytest -v tests/test_worker.py
 ```
-
----
-
-## 7. License
-Distributed under the MIT License. Built for cybersecurity defenders and threat intelligence analysts.
-

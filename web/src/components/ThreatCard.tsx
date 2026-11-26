@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { MessageSquareText, Calendar, UserCheck, ChevronDown, ChevronUp, Maximize2 } from "lucide-react";
 import { ThreatArticle } from "@/types/threat";
+import { getSeverityBadgeStyle } from "@/lib/severity";
 
 interface ThreatCardProps {
   article: ThreatArticle;
@@ -13,32 +14,7 @@ interface ThreatCardProps {
   export default function ThreatCard({ article, onAskChat, onOpenModal }: ThreatCardProps) {
     const [isExpanded, setIsExpanded] = useState(false);
 
-    const getSeverityBadge = (sev: number) => {
-      if (sev >= 9) {
-        return {
-          text: `CRITICAL ${sev}/10`,
-          classes: "bg-red-500/20 text-red-400 border-red-500/40 animate-pulse",
-        };
-      }
-      if (sev >= 7) {
-        return {
-          text: `HIGH ${sev}/10`,
-          classes: "bg-orange-500/20 text-orange-400 border-orange-500/40",
-        };
-      }
-      if (sev >= 4) {
-        return {
-          text: `MEDIUM ${sev}/10`,
-          classes: "bg-amber-500/20 text-amber-400 border-amber-500/40",
-        };
-      }
-      return {
-        text: `LOW ${sev}/10`,
-        classes: "bg-blue-500/20 text-blue-400 border-blue-500/40",
-      };
-    };
-
-    const badge = getSeverityBadge(article.severity);
+    const badge = getSeverityBadgeStyle(article.severity);
 
     const formattedDate = new Date(article.published_at).toLocaleDateString("en-US", {
       month: "short",

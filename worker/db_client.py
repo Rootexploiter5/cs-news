@@ -13,24 +13,32 @@ from psycopg2.extras import RealDictCursor
 
 logger = logging.getLogger("sentinel.db_client")
 
-# Fetch database configuration from environment
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
+# Fetch database configuration from environment (no hardcoded password defaults)
+def _resolve_database_url() -> Optional[str]:
+    direct = os.getenv("DATABASE_URL", "").strip()
+    if direct:
+        return direct
+    pg_pass = os.getenv("POSTGRES_PASSWORD", "").strip()
+    if not pg_pass:
+        return None
     pg_user = os.getenv("POSTGRES_USER", "sentinel")
-    pg_pass = os.getenv("POSTGRES_PASSWORD", "sentinel_secure_pass_2026")
     pg_host = os.getenv("POSTGRES_HOST", "db")
     pg_port = os.getenv("POSTGRES_PORT", "5432")
     pg_db = os.getenv("POSTGRES_DB", "sentinel_db")
-    DATABASE_URL = f"postgresql://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{pg_db}"
+    return f"postgresql://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{pg_db}"
 
 
 class DatabaseClient:
-    def __init__(self, dsn: str = DATABASE_URL):
-        self.dsn = dsn
+    def __init__(self, dsn: Optional[str] = None):
+        self.dsn = dsn or _resolve_database_url()
         self.conn = None
 
     def get_connection(self):
         """Establishes or returns active PostgreSQL connection."""
+        if not self.dsn:
+            self.dsn = _resolve_database_url()
+        if not self.dsn:
+            raise RuntimeError("DATABASE_URL or POSTGRES_PASSWORD environment variable must be set.")
         if self.conn and not self.conn.closed:
             return self.conn
 

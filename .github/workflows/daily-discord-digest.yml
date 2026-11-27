@@ -2,8 +2,8 @@ name: Daily 10 AM Discord Threat Digest
 
 on:
   schedule:
-    # 04:30 UTC == 10:00 AM IST (Asia/Kolkata) every day
-    - cron: "30 4 * * *"
+    # 04:17 UTC == 9:47 AM IST (off-peak minute so GitHub Actions does not drop :00/:30 slots)
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 jobs:
